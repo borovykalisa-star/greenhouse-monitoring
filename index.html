@@ -1,0 +1,282 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Greenhouse Monitoring</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+body { background:#0b1120; color:#e2e8f0; font-family:Arial,sans-serif; }
+.panel { background:#151f30; border:1px solid #263449; border-radius:16px; padding:20px; }
+input { background:#0b1120; border:1px solid #34445b; padding:8px; border-radius:8px; color:white; }
+button { cursor:pointer; border-radius:8px; padding:9px 14px; }
+</style>
+</head>
+<body class="p-5 md:p-8">
+<div class="max-w-7xl mx-auto">
+<header class="mb-8">
+<h1 class="text-3xl font-bold text-green-400">🌱 Greenhouse Monitoring</h1>
+<p class="text-slate-400 mt-2">Industrial IoT monitoring and automation dashboard</p>
+</header>
+
+<div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+<div class="panel"><p class="text-slate-400">Temperature</p><h2 id="temp" class="text-4xl mt-3">-- °C</h2></div>
+<div class="panel"><p class="text-slate-400">Air Humidity</p><h2 id="humidity" class="text-4xl mt-3">-- %</h2></div>
+<div class="panel"><p class="text-slate-400">Soil Moisture</p><h2 id="soil" class="text-4xl mt-3">-- %</h2></div>
+</div>
+
+<div class="panel mb-6 flex flex-wrap justify-between items-center gap-4">
+<div>
+<h2 class="text-xl font-bold">⚙️ Irrigation System</h2>
+<p class="text-slate-400 mt-2">Actuator: <span id="actuator" class="font-bold">--</span></p>
+<p class="text-slate-400">Last update: <span id="updated">--</span></p>
+</div>
+<button onclick="tick()" class="bg-green-600 hover:bg-green-500 text-white">Simulate Sensor Tick</button>
+</div>
+
+<div class="panel mb-6">
+<h2 class="text-xl font-bold mb-3">Automation Rule</h2>
+<p class="text-slate-400 mb-3">Activate irrigation when soil moisture is below:</p>
+<div class="flex gap-3 flex-wrap items-center">
+<input id="threshold" type="number" value="30" min="0" max="100">
+<span>%</span>
+<button onclick="saveRule()" class="bg-blue-600 text-white">Save Threshold</button>
+</div>
+</div>
+
+<div class="panel mb-6">
+<h2 class="text-xl font-bold mb-4">MongoDB — Sensors</h2>
+<div id="sensors" class="space-y-3"></div>
+<div class="mt-5 border-t border-slate-700 pt-4">
+<h3 class="font-semibold mb-3">Add Sensor</h3>
+<div class="flex flex-wrap gap-2">
+<input id="newCode" placeholder="Code">
+<input id="newName" placeholder="Name">
+<input id="newUnit" placeholder="Unit">
+<input id="newModel" placeholder="Model (e.g. DS18B20)">
+<input id="newLocation" placeholder="Location (e.g. Greenhouse)">
+<button onclick="addSensor()" class="bg-green-600 text-white">Add Sensor</button>
+</div>
+</div>
+</div>
+
+<div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-6">
+<div class="panel">
+<h2 class="text-xl font-bold mb-4">Hourly Temperature</h2>
+<canvas id="tempChart"></canvas>
+</div>
+<div class="panel">
+<h2 class="text-xl font-bold mb-4">Alerts per Hour</h2>
+<canvas id="alertChart"></canvas>
+</div>
+</div>
+
+<div class="panel mb-6">
+<div class="flex flex-wrap justify-between items-center gap-3">
+<div>
+<h2 class="text-xl font-bold">Redis Analytics Cache</h2>
+<p id="cacheStatus" class="mt-2 text-slate-400">Cache status: --</p>
+<p id="ttl" class="text-slate-400">TTL: --</p>
+</div>
+<button onclick="clearCache()" class="bg-red-600 text-white">Clear Redis Cache</button>
+</div>
+<button onclick="loadAnalytics()" class="bg-blue-600 text-white mt-4">Refresh Analytics</button>
+</div>
+
+<div class="panel">
+<h2 class="text-xl font-bold mb-3">System Information</h2>
+<p class="text-slate-400">MongoDB: Configuration and automation rules</p>
+<p class="text-slate-400">Redis: Live state and analytics cache</p>
+<p class="text-slate-400">ScyllaDB: Time-series sensor history</p>
+<p class="text-slate-400">Device ID: greenhouse-01</p>
+</div>
+</div>
+
+<script>
+let tempChart, alertChart;
+
+async function request(url, options={}) {
+  const r = await fetch(url, options);
+  const data = await r.json();
+  if (!r.ok) throw new Error(data.detail || "Request failed");
+  return data;
+}
+
+async function loadState() {
+  try {
+    const s = await request('/api/redis/state');
+    document.getElementById('temp').textContent = s.temp + ' °C';
+    document.getElementById('humidity').textContent = s.humidity + ' %';
+    document.getElementById('soil').textContent = s.soil_moisture + ' %';
+    document.getElementById('actuator').textContent = s.actuator_status;
+    document.getElementById('actuator').className =
+      s.actuator_status === 'AUTO_ON' ? 'text-green-400 font-bold' : 'text-slate-300 font-bold';
+    document.getElementById('updated').textContent = s.updated_at || '--';
+  } catch(e) { console.error(e); }
+}
+
+async function tick() {
+  try {
+    const d = await request('/api/redis/simulate-tick', {method:'POST'});
+    await loadState();
+    await loadAnalytics();
+    alert(d.alert_triggered ? 'Alert! Automatic irrigation activated.' : 'Sensor values updated.');
+  } catch(e) { alert(e.message); }
+}
+
+async function loadConfig() {
+  try {
+    const d = await request('/api/mongo/config');
+    const div = document.getElementById('sensors');
+    div.innerHTML = '';
+    d.sensors.forEach(s => {
+      const el = document.createElement('div');
+      el.className = 'flex justify-between items-center gap-3 bg-slate-800 p-3 rounded-lg';
+      const info = document.createElement('span');
+      info.textContent = `${s.name} (${s.code}) — ${s.unit}`;
+      const btn = document.createElement('button');
+      btn.textContent = 'Delete';
+      btn.className = 'bg-red-600 text-white';
+      btn.onclick = () => deleteSensor(s.code);
+      el.append(info, btn);
+      div.appendChild(el);
+    });
+    const rule = d.rules.find(x => x.sensor_code === 'soil_moisture');
+    if(rule) document.getElementById('threshold').value = rule.threshold;
+  } catch(e) { console.error(e); }
+}
+
+
+async function addSensor() {
+  const code = document.getElementById('newCode').value.trim();
+  const name = document.getElementById('newName').value.trim();
+  const unit = document.getElementById('newUnit').value.trim();
+  const model = document.getElementById('newModel').value.trim();
+  const location = document.getElementById('newLocation').value.trim();
+
+  if (!code || !name || !unit || !model || !location) {
+    return alert('Fill all sensor fields');
+  }
+
+  try {
+    await request('/api/mongo/sensors', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        code,
+        name,
+        unit,
+        type: 'custom',
+        specs: {
+          model,
+          location
+        }
+      })
+    });
+
+    document.getElementById('newCode').value = '';
+    document.getElementById('newName').value = '';
+    document.getElementById('newUnit').value = '';
+    document.getElementById('newModel').value = '';
+    document.getElementById('newLocation').value = '';
+
+    await loadConfig();
+    alert('Sensor added successfully!');
+  } catch (e) {
+    alert(e.message);
+  }
+}
+
+
+async function deleteSensor(code) {
+  if(!confirm('Delete sensor '+code+'?')) return;
+  try {
+    await request('/api/mongo/sensors/'+encodeURIComponent(code), {method:'DELETE'});
+    await loadConfig();
+  } catch(e) { alert(e.message); }
+}
+
+async function saveRule() {
+  const threshold = Number(document.getElementById('threshold').value);
+  if(!Number.isFinite(threshold)) return alert('Enter a valid threshold');
+  try {
+    await request('/api/mongo/rules', {
+      method:'PUT',
+      headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({threshold})
+    });
+   alert('Automation threshold saved');
+await loadConfig();
+await loadState();
+  } catch(e) { alert(e.message); }
+}
+
+async function clearCache() {
+  try {
+    await request('/api/cache/clear', {method:'POST'});
+    document.getElementById('cacheStatus').textContent='Cache cleared';
+    document.getElementById('ttl').textContent='TTL: --';
+  } catch(e) { alert(e.message); }
+}
+
+async function loadAnalytics() {
+  try {
+    const d = await request('/api/analytics');
+   const status = d.cache_status === 'HIT'
+  ? 'REDIS_CACHE_HIT'
+  : 'SCYLLADB_AGGREGATED_MISS';
+
+document.getElementById('cacheStatus').textContent = 'Cache status: ' + status;
+    document.getElementById('ttl').textContent='TTL: '+d.ttl+' seconds';
+    const stats=d.analytics;
+    const labels=stats.temperature_by_hour.map(x=>new Date(x.hour).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
+    const mins=stats.temperature_by_hour.map(x=>x.min);
+    const avgs=stats.temperature_by_hour.map(x=>x.avg);
+    const maxs=stats.temperature_by_hour.map(x=>x.max);
+    const alertLabels=stats.alerts_by_hour.map(x=>new Date(x.hour).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
+    const counts=stats.alerts_by_hour.map(x=>x.count);
+
+    if(tempChart) tempChart.destroy();
+    if(alertChart) alertChart.destroy();
+
+    tempChart=new Chart(document.getElementById('tempChart'), {
+      type:'line',
+      data:{labels,datasets:[
+        {label:'Min °C',data:mins},
+        {label:'Average °C',data:avgs},
+        {label:'Max °C',data:maxs}
+      ]},
+      options:{responsive:true}
+    });
+
+    alertChart=new Chart(document.getElementById('alertChart'), {
+      type:'bar',
+      data:{labels:alertLabels,datasets:[{label:'Alerts',data:counts}]},
+      options:{responsive:true}
+    });
+  } catch(e) { console.error(e); }
+}
+
+async function init() {
+  await loadState();
+  await loadConfig();
+  await loadAnalytics();
+}
+init();
+
+// Автоматическая запись измерений каждую минуту
+setInterval(async () => {
+  try {
+    await request('/api/redis/simulate-tick', {method: 'POST'});
+    await loadState();
+    await loadAnalytics();
+  } catch (e) {
+    console.error('Automatic sensor update failed:', e);
+  }
+}, 60000);
+</script>
+</body>
+</html>
+</escape>
